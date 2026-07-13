@@ -1,0 +1,14 @@
+{
+  "_comment": "Your team tunes THIS file. No workflow nodes are touched.",
+  "size_bands": [
+    { "min": 500, "points": 40, "label": "enterprise" },
+    { "min": 50,  "points": 25, "label": "mid-market" },
+    { "min": 10,  "points": 10, "label": "small" },
+    { "min": 0,   "points": 0,  "label": "micro" }
+  ],
+  "industry_bonus": { "industrial automation": 20, "computer software": 15 },
+  "hot_threshold": 50,
+  "warm_threshold": 25,
+  "enrichment_failed_score": null,
+  "_note": "enrichment_failed_score=null means: never guess a score from missing data. Park it for human review instead."
+}
