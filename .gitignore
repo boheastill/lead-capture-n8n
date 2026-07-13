@@ -1,0 +1,4 @@
+.env
+n8n_workflow.runnable.json
+__pycache__/
+*.pyc

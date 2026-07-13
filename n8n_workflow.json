@@ -1,0 +1,307 @@
+{
+  "name": "Lead Capture -> Enrich -> Score -> Airtable -> Slack",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "name": "Form Submission",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -660,
+        300
+      ],
+      "id": "form-submission"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normalize the form payload; derive the dedupe key (email) and company domain.\nconst b = $input.first().json.body ?? $input.first().json;\nconst email = String(b.email || '').trim().toLowerCase();\nif (!email) throw new Error('Lead has no email — cannot dedupe safely.');\nreturn [{ json: {\n  lead_key: email, Name: (b.name||'').trim(), email,\n  company: (b.company||'').trim(), domain: email.split('@')[1] || '',\n  received_at: new Date().toISOString(),\n}}];"
+      },
+      "name": "Normalize + Idempotency Key",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -440,
+        300
+      ],
+      "id": "normalize-+-idempotency-key"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.airtable.com/v0/__AIRTABLE_BASE_ID__/__AIRTABLE_TABLE_ID__",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer __AIRTABLE_PAT__"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "filterByFormula",
+              "value": "={{ \"LOWER({email}) = '\" + $json.lead_key + \"'\" }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Already in Airtable?",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -210,
+        300
+      ],
+      "id": "already-in-airtable?"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.records.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            }
+          ]
+        }
+      },
+      "name": "New Lead?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        20,
+        300
+      ],
+      "id": "new-lead?"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://host.docker.internal:8899/v1/organizations/enrich?domain={{ $('Normalize + Idempotency Key').item.json.domain }}",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "name": "Apollo Enrich",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        270,
+        190
+      ],
+      "id": "apollo-enrich",
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "jsCode": "// Scoring lives in CONFIG — your team tunes the numbers, nobody edits this workflow.\nconst cfg = { size_bands:[{min:500,points:40,label:'enterprise'},{min:50,points:25,label:'mid-market'},\n  {min:10,points:10,label:'small'},{min:0,points:0,label:'micro'}],\n  industry_bonus:{'industrial automation':20,'computer software':15}, hot_threshold:50, warm_threshold:25 };\nconst lead = $('Normalize + Idempotency Key').first().json;\nconst org  = $input.first().json.organization;\n// Unknown company => never invent a score. Park it for a human.\nif (!org) return [{ json: { ...lead, company_name:null, employees:null, industry:null,\n  score:null, tier:'needs review', reason:'company not found in enrichment' }}];\nconst emp=org.estimated_num_employees ?? 0;\nconst band=cfg.size_bands.find(b=>emp>=b.min);\nconst bonus=cfg.industry_bonus[(org.industry||'').toLowerCase()] ?? 0;\nconst score=band.points+bonus;\nconst tier=score>=cfg.hot_threshold?'hot':score>=cfg.warm_threshold?'warm':'cold';\nreturn [{ json:{ ...lead, company_name:org.name, employees:emp, industry:org.industry,\n  score, tier, reason:`${band.label} (${band.points}) + industry (${bonus})` }}];"
+      },
+      "name": "Score from Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        520,
+        110
+      ],
+      "id": "score-from-config"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Apollo is down or rate-limited. The lead is NOT lost — that is the entire point.\nconst lead = $('Normalize + Idempotency Key').first().json;\nreturn [{ json:{ ...lead, company_name:null, employees:null, industry:null, score:null,\n  tier:'needs review', reason:'enrichment unavailable — lead captured, scoring deferred' }}];"
+      },
+      "name": "Enrichment Failed - Keep Lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        520,
+        330
+      ],
+      "id": "enrichment-failed---keep-lead"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.airtable.com/v0/__AIRTABLE_BASE_ID__/__AIRTABLE_TABLE_ID__",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer __AIRTABLE_PAT__"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ typecast: true, fields: { Name: $json.Name, email: $json.email, company_name: $json.company_name, employees: $json.employees, industry: $json.industry, score: $json.score, tier: $json.tier, reason: $json.reason, received_at: $json.received_at } }) }}",
+        "options": {}
+      },
+      "name": "Airtable - Save Lead",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        790,
+        220
+      ],
+      "id": "airtable---save-lead"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "__SLACK_WEBHOOK_URL__",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: ($json.fields.score === null || $json.fields.score === undefined ? ':warning: *Lead captured — needs review*\\n' + $json.fields.Name + ' <' + $json.fields.email + '>\\n_' + $json.fields.reason + '_' : ':tada: *New ' + $json.fields.tier.toUpperCase() + ' lead — score ' + $json.fields.score + '*\\n' + $json.fields.Name + ' <' + $json.fields.email + '>\\n' + $json.fields.company_name + ' · ' + $json.fields.employees + ' employees · ' + $json.fields.industry + '\\n_' + $json.fields.reason + '_') }) }}",
+        "options": {}
+      },
+      "name": "Slack - Notify Team",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        1040,
+        220
+      ],
+      "id": "slack---notify-team"
+    },
+    {
+      "parameters": {},
+      "name": "Duplicate - No-op",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        270,
+        450
+      ],
+      "id": "duplicate---no-op"
+    }
+  ],
+  "connections": {
+    "Form Submission": {
+      "main": [
+        [
+          {
+            "node": "Normalize + Idempotency Key",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize + Idempotency Key": {
+      "main": [
+        [
+          {
+            "node": "Already in Airtable?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Already in Airtable?": {
+      "main": [
+        [
+          {
+            "node": "New Lead?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New Lead?": {
+      "main": [
+        [
+          {
+            "node": "Apollo Enrich",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Duplicate - No-op",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apollo Enrich": {
+      "main": [
+        [
+          {
+            "node": "Score from Config",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Enrichment Failed - Keep Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score from Config": {
+      "main": [
+        [
+          {
+            "node": "Airtable - Save Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enrichment Failed - Keep Lead": {
+      "main": [
+        [
+          {
+            "node": "Airtable - Save Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Airtable - Save Lead": {
+      "main": [
+        [
+          {
+            "node": "Slack - Notify Team",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}
