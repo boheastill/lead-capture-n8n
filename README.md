@@ -107,4 +107,4 @@ MIT — see [LICENSE](LICENSE).
 
 ---
 
-**Author**: [Bohea](https://boheastill.com) — independent industrial software engineer (Shenzhen). Operator HMIs · device integration · machine data into your customer's ERP. More runnable demos & engineering notes on the site.
+**Need n8n or API automations that don't silently drop records on duplicates or third-party outages?** I build fault-tolerant, mock-tested workflow & CRM/ERP integrations. **[3-day Feasibility Sprint ($750)](https://boheastill.com/sprint/?r=gh-lead-n8n)** · **[hi@boheastill.com](mailto:hi@boheastill.com)** · **[boheastill.com](https://boheastill.com/?r=gh-lead-n8n)**
